@@ -119,6 +119,7 @@ class LLMModel(ABC):
         batch_ratio: float | None = None,
         batch_cached_input_cost: float | None = None,
         cache_write_cost: float | None = None,
+        vision: bool = False,
     ) -> None:
         self.model_name = model_name  # stable internal alias, used in configs/results
         self.model_string = model_string  # exact vendor id sent to the API
@@ -132,6 +133,7 @@ class LLMModel(ABC):
         self.thinking = thinking  # if the model supports thinking
         self.thinking_only = thinking_only  # if the model only supports thinking
         self.can_use_json_schema = can_use_json_schema  # if the model can use JSON schema for structured output
+        self.vision = vision  # if the model takes images in user messages; set only where the provider client formats them
         self.supported_reasoning = supported_reasoning
         # per-model quota; None means only the provider-wide semaphore applies
         self.limits = limits

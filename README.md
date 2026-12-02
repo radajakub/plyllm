@@ -234,6 +234,17 @@ assert model.model_name in await llm.served_models(Provider.VLLM)  # one server 
   (`ENFORCED`), in the system prompt only (`PROMPT`), or both (`PROMPT_AND_ENFORCED`). Under guided decoding the
   model does not see the schema, so `qwen-3.8-27b-fp8` gets both; `gemma-4-31b-fp8` gets it in the prompt only.
 - Calls cost nothing. Concurrency defaults to 32.
+- Vision models (`vision=True` in the registry: `qwen-3-vl-30b-a3b-thinking-fp8`, `paddleocr-vl-1.6-bf16`) take
+  images in user messages, sent inline as data URLs. Every other model refuses a message with images before
+  sending it. The token estimate for rate limits does not count images.
+
+  ```python
+  image = LLMImage.from_path("page.png")
+  messages = [LLMMessage.user("OCR:", images=(image,))]
+  # PaddleOCR-VL takes no system prompt: pass an empty one; its prompts are "OCR:", "Table Recognition:", ...
+  model = ModelConfig.from_string("vllm:paddleocr-vl-1.6-bf16")
+  response = await llm.generate(model, LLMMessage.system(""), messages)
+  ```
 
 ### Ollama (a local server)
 

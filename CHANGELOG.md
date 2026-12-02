@@ -6,6 +6,19 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- Images in user messages: `LLMImage` (bytes and media type, `LLMImage.from_path`) and
+  `LLMMessage.user(content, images=...)`. Only a model with `vision=True` takes them; every other model raises
+  `ValueError` before sending, as does an image in a system or assistant message. The vLLM and Ollama clients send
+  them as Chat Completions `image_url` parts with data URLs, before the text; requests without images are unchanged.
+  `LLMMessage.to_dict()` raises for a message with images. The batch request hash covers images by their SHA-256 and
+  is unchanged for text-only requests.
+- vLLM models `qwen-3-vl-30b-a3b-thinking-fp8` (Qwen3-VL-30B-A3B-Thinking, FP8, thinking only) and
+  `paddleocr-vl-1.6-bf16` (PaddleOCR-VL-1.6, greedy decoding, no system prompt).
+- `OpenWeightLLMModel(system_prompt=False)`: no system message is sent, and a non-empty one is refused.
+- `plyllm-generate --image PATH` (repeatable).
+
 ## [1.7.0] - 2026-11-12
 
 ### Added

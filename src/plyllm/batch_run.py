@@ -9,7 +9,7 @@ from typing import Any, Generic
 from pydantic import BaseModel
 
 from plyllm.batch import BatchJob, BatchOutcome, BatchRequest, BatchStore, request_hash
-from plyllm.client import LLMClient, ModelT, ResponseT, stamped
+from plyllm.client import LLMClient, ModelT, ResponseT, check_images, stamped
 from plyllm.errors import FailureKind, LLMCallError, as_call_error
 from plyllm.model_config import ModelConfig
 from plyllm.options import LLMCallOptions
@@ -43,6 +43,8 @@ class BatchRun(Generic[ModelT, ResponseT]):
             raise ValueError(f"Batch request ids must be unique within one call; repeated: {duplicates}")
         for request_id in ids:
             client._check_batch_id(request_id)
+        for request in requests:
+            check_images(model, request.system, request.messages)
 
         self._client = client
         self._model = model

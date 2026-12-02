@@ -43,6 +43,17 @@ def stamped(result: CallResult, **fields: Any) -> CallResult:
     return result
 
 
+def check_images(model: LLMModel, system: LLMMessage, messages: Sequence[LLMMessage]) -> None:
+    # before anything is sent: a model without vision would drop the images or fail at the provider, and only user messages carry them
+    for message in (system, *messages):
+        if not message.images:
+            continue
+        if message.role != "user":
+            raise ValueError(f"Images go in user messages, not in a {message.role} message")
+        if not model.vision:
+            raise ValueError(f"Model {model.model_name} does not take images")
+
+
 class LLMClient(ABC, Generic[ModelT, ResponseT]):
     provider_key: Provider
     # in-flight requests when the caller sets no concurrency; a provider with a tighter quota lowers it
@@ -274,6 +285,7 @@ class LLMClient(ABC, Generic[ModelT, ResponseT]):
         # the same sequence for every provider. The steps are kept apart so a batch request carries exactly the
         # body generate() sends and its results are read the same way: the same body means the same measurement
         model = self._resolve_for_generate(model_name, output_schema)
+        check_images(model, system, messages)
         kwargs = self._request(model, system, messages, options, output_schema)
 
         # the seed belongs to this call, not to the model config, so it is added after the body and batches carry none

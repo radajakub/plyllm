@@ -29,6 +29,17 @@ def _text_and_reasoning(message: ChatCompletionMessage) -> tuple[str, list[str]]
     return text, reasoning
 
 
+def _chat_message(message: LLMMessage) -> dict[str, Any]:
+    # a text-only message keeps its plain string content, so requests without images are unchanged. Images go as data URLs before the text, the order
+    # of the Qwen3-VL and PaddleOCR-VL examples; a URL rather than a file path, since the server does not share the client's filesystem
+    if not message.images:
+        return message.to_dict()
+    parts: list[dict[str, Any]] = [{"type": "image_url", "image_url": {"url": image.data_url()}} for image in message.images]
+    if message.content:
+        parts.append({"type": "text", "text": message.content})
+    return {"role": message.role, "content": parts}
+
+
 def _tokens(usage: CompletionUsage | None) -> LLMTokens:
     if usage is None:
         return LLMTokens()
@@ -45,9 +56,13 @@ class OpenWeightLLMClient(OpenWeightClientBase[OpenWeightLLMModel, ChatCompletio
     def _request(self, model: OpenWeightLLMModel, system: LLMMessage, messages: list[LLMMessage], options: LLMCallOptions, output_schema: type[BaseModel] | None) -> dict[str, Any]:
         params = model.extract_params(options)
         instructions = schema_instructions(system.content, output_schema) if asks_in_prompt(model.schema_delivery, output_schema) and output_schema else system.content
+        if not model.system_prompt and instructions:
+            raise ValueError(f"Model {model.model_name} takes no system prompt; pass an empty system message and no output schema delivered in the prompt")
+        # a model without a system prompt gets no system message: even an empty one would add a line its template renders
+        system_messages = [LLMMessage.system(instructions).to_dict()] if model.system_prompt else []
         kwargs: dict[str, Any] = dict(
             model=model.model_string,
-            messages=[LLMMessage.system(instructions).to_dict(), *(message.to_dict() for message in messages)],
+            messages=[*system_messages, *(_chat_message(message) for message in messages)],
             **params,
         )
         if enforces(model.schema_delivery, output_schema) and output_schema is not None:

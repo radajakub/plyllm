@@ -29,7 +29,7 @@ from plyllm.llm_config import (
     OpenAIProviderConfig,
     VllmProviderConfig,
 )
-from plyllm.message import LLMMessage, MessageRole
+from plyllm.message import LLMImage, LLMMessage, MessageRole
 from plyllm.model import DecisionModel, EmbeddingModel, EmbeddingTask, LLMModel
 from plyllm.model_config import DecisionModelConfig, EmbeddingModelConfig, ModelConfig, options_to_string, parse_options
 from plyllm.options import LLMCallOptions, ReasoningEffort
@@ -72,6 +72,7 @@ __all__ = [
     "OllamaProviderConfig",
     "HuggingFaceProviderConfig",
     "LLMMessage",
+    "LLMImage",
     "MessageRole",
     "LLMModel",
     "EmbeddingModel",

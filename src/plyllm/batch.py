@@ -124,8 +124,16 @@ def request_hash(model_config: str, request: BatchRequest, output_schema: type[B
     # The same id with another hash is another question, which must not get the answer to the first
     payload = {
         "model": model_config,
-        "system": request.system.to_dict(),
-        "messages": [message.to_dict() for message in request.messages],
+        "system": _hashed(request.system),
+        "messages": [_hashed(message) for message in request.messages],
         "schema": output_schema.model_json_schema() if output_schema is not None else None,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _hashed(message: LLMMessage) -> dict[str, Any]:
+    # a message as the request hash sees it: images by their digest, and a text-only message as before, so recorded hashes still match
+    entry: dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.images:
+        entry["images"] = [image.digest() for image in message.images]
+    return entry

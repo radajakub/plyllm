@@ -46,6 +46,8 @@ class OpenWeightLLMModel(LLMModel):
         retired: bool = False,
         needs_effort_to_think: bool = False,
         served_name: str | None = None,
+        vision: bool = False,
+        system_prompt: bool = True,
     ) -> None:
         # the served name is the id sent; it defaults to the alias, since vLLM is started under exactly that name
         super().__init__(
@@ -56,12 +58,15 @@ class OpenWeightLLMModel(LLMModel):
             supported_reasoning=supported_reasoning,
             retired=retired,
             needs_effort_to_think=needs_effort_to_think,
+            vision=vision,
         )
         if thinking and sampling_thinking is None:
             raise ValueError(f"Model {model_name} reasons, so it needs sampling_thinking")
         if not thinking_only and sampling_no_thinking is None:
             raise ValueError(f"Model {model_name} answers without thinking, so it needs sampling_no_thinking")
         self.schema_delivery = schema_delivery
+        # False for a model trained without one (PaddleOCR-VL): no system message is sent, and a non-empty one is refused
+        self.system_prompt = system_prompt
         self.sampling_thinking = sampling_thinking or {}
         self.sampling_no_thinking = sampling_no_thinking or {}
         # chat_template_kwargs for each thinking mode

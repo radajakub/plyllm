@@ -10,6 +10,10 @@ _QWEN3_8_THINKING: Sampling = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "
 _QWEN3_8_NO_THINKING: Sampling = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0}
 # Gemma 4 card: "standardized sampling configuration across all use cases"
 _GEMMA4: Sampling = {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}
+# Qwen3-VL GitHub README, "Generation Hyperparameters" for the Thinking models (read 2026-12-02); the card names none, and generation_config.json says 0.8
+_QWEN3_VL_THINKING: Sampling = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}
+# PaddleOCR-VL decodes greedily: the card's transformers example samples nothing and the vLLM recipe sends temperature 0. top_k -1 is vLLM's "all tokens"
+_GREEDY: Sampling = {"temperature": 0.0, "top_p": 1.0, "top_k": -1, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}
 
 # the Qwen3.8 template thinks unless told otherwise, and reads reasoning_effort (xhigh by default)
 _QWEN3_8_REASONING: frozenset[ReasoningEffort] = frozenset({"low", "medium", "xhigh"})
@@ -55,5 +59,23 @@ def vllm_models() -> list[OpenWeightLLMModel]:
             template_no_thinking=_NO_THINKING,
             thinking=True,
             schema_delivery=SchemaDelivery.PROMPT,
+        ),
+        # Vision models: images go in user messages (LLMMessage.user(..., images=...)).
+        # The Qwen3-VL Thinking template always opens <think> and has no switch, so it runs with thinking only. Schema delivery as for Qwen3.8, not yet tried
+        OpenWeightLLMModel(
+            "qwen-3-vl-30b-a3b-thinking-fp8",
+            sampling_thinking=_QWEN3_VL_THINKING,
+            thinking=True,
+            thinking_only=True,
+            schema_delivery=SchemaDelivery.PROMPT_AND_ENFORCED,
+            vision=True,
+        ),
+        # an OCR model: one image and a task prompt ("OCR:", "Table Recognition:", "Formula Recognition:", "Chart Recognition:", "Spotting:",
+        # "Seal Recognition:"), no system prompt, answers as plain text
+        OpenWeightLLMModel(
+            "paddleocr-vl-1.6-bf16",
+            sampling_no_thinking=_GREEDY,
+            vision=True,
+            system_prompt=False,
         ),
     ]

@@ -5,6 +5,7 @@ batches in memory, so every test runs offline."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from plyllm import LLM, BatchRequest, FailureKind, JsonBatchStore, LLMCallError, LLMCallOptions, LLMConfig, LLMMessage, LLMResponse, LLMTokens, ModelConfig, Provider
+from plyllm import LLM, BatchRequest, FailureKind, JsonBatchStore, LLMCallError, LLMCallOptions, LLMConfig, LLMImage, LLMMessage, LLMResponse, LLMTokens, ModelConfig, Provider
 from plyllm.batch import DEFAULT_POLL_INTERVAL, BatchJob, request_hash
 from plyllm.batch_run import BatchRun, cancel_batches
 from plyllm.client import LLMClient
@@ -319,6 +320,23 @@ def test_the_request_hash_covers_the_model_config_too():
     [request] = _requests("a")
 
     assert request_hash("openai:stub", request, None) != request_hash("openai:stub:max_tokens=100", request, None)
+
+
+def test_the_request_hash_covers_images_and_keeps_text_only_hashes():
+    # text-only messages hash as before images existed, so stores written by older versions still match
+    [request] = _requests("a")
+    before = hashlib.sha256(
+        json.dumps(
+            {"model": "openai:stub", "system": request.system.to_dict(), "messages": [message.to_dict() for message in request.messages], "schema": None},
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode()
+    ).hexdigest()
+    assert request_hash("openai:stub", request, None) == before
+
+    with_image = [BatchRequest("a", request.system, [LLMMessage.user("x", (LLMImage(b"one", "image/png"),))])]
+    other_image = [BatchRequest("a", request.system, [LLMMessage.user("x", (LLMImage(b"two", "image/png"),))])]
+    assert request_hash("openai:stub", with_image[0], None) != request_hash("openai:stub", other_image[0], None)
 
 
 def test_the_same_id_with_another_schema_is_refused(store: JsonBatchStore):

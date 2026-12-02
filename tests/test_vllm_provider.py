@@ -13,7 +13,7 @@ from openai.lib._parsing._completions import type_to_response_format_param
 from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
 
-from plyllm import LLM, FailureKind, LLMCallError, LLMCallOptions, LLMConfig, LLMMessage, Provider, VllmProviderConfig
+from plyllm import LLM, FailureKind, LLMCallError, LLMCallOptions, LLMConfig, LLMImage, LLMMessage, Provider, VllmProviderConfig
 from plyllm.providers.openweight.models import OpenWeightLLMModel, SchemaDelivery
 from plyllm.providers.vllm.client import VllmLLMClient
 from plyllm.providers.vllm.models import vllm_models
@@ -78,7 +78,13 @@ def test_the_router_builds_the_vllm_client():
 
 def test_the_registry_uses_plyserves_served_names():
     # the contract with plyserve's models.toml: the name sent is the --served-model-name the server runs under
-    assert {model.model_name for model in vllm_models()} == {"qwen-3.8-27b-fp8", "qwen-3.8-27b-fp8-mtp", "gemma-4-31b-fp8"}
+    assert {model.model_name for model in vllm_models()} == {
+        "qwen-3.8-27b-fp8",
+        "qwen-3.8-27b-fp8-mtp",
+        "gemma-4-31b-fp8",
+        "qwen-3-vl-30b-a3b-thinking-fp8",
+        "paddleocr-vl-1.6-bf16",
+    }
     assert all(model.model_string == model.model_name and model.input_cost == model.output_cost == 0 for model in vllm_models())
 
 
@@ -246,3 +252,46 @@ def test_a_refusal_is_raised_with_the_answer_attached():
         _generate(client, "qwen-3.8-27b-fp8", LLMCallOptions())
 
     assert caught.value.kind is FailureKind.REFUSAL and caught.value.response is not None
+
+
+_PNG = LLMImage(b"\x89PNG fake", "image/png")
+
+
+def test_images_go_as_data_urls_before_the_text():
+    client, completions = _client(_completion("a cat"))
+
+    asyncio.run(
+        client.generate("qwen-3-vl-30b-a3b-thinking-fp8", LLMMessage.system("Answer."), [LLMMessage.user("What is it?", (_PNG, _PNG))], LLMCallOptions(thinking_enabled=True))
+    )
+
+    url = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORyBmYWtl"}}
+    assert completions.kwargs["messages"] == [{"role": "system", "content": "Answer."}, {"role": "user", "content": [url, url, {"type": "text", "text": "What is it?"}]}]
+    assert completions.kwargs["extra_body"] == {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}
+
+
+def test_a_model_without_vision_refuses_images_before_sending():
+    client, completions = _client(_completion("4"))
+
+    with pytest.raises(ValueError, match="does not take images"):
+        asyncio.run(client.generate("qwen-3.8-27b-fp8", LLMMessage.system("Answer."), [LLMMessage.user("2+2?", (_PNG,))], LLMCallOptions()))
+    with pytest.raises(ValueError, match="Images go in user messages"):
+        asyncio.run(client.generate("qwen-3-vl-30b-a3b-thinking-fp8", LLMMessage.system("Answer."), [LLMMessage("assistant", "x", (_PNG,))], LLMCallOptions(thinking_enabled=True)))
+    assert completions.kwargs == {}
+
+
+def test_the_ocr_model_gets_no_system_message_and_decodes_greedily():
+    client, completions = _client(_completion("Total: 42"))
+
+    response = asyncio.run(client.generate("paddleocr-vl-1.6-bf16", LLMMessage.system(""), [LLMMessage.user("OCR:", (_PNG,))], LLMCallOptions(max_tokens=512)))
+
+    assert completions.kwargs["messages"] == [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": _PNG.data_url()}}, {"type": "text", "text": "OCR:"}]}]
+    assert completions.kwargs["extra_body"]["temperature"] == 0.0
+    assert response.output_text == "Total: 42"
+
+
+def test_a_system_prompt_for_a_model_that_takes_none_is_refused():
+    client, completions = _client(_completion("x"))
+
+    with pytest.raises(ValueError, match="takes no system prompt"):
+        asyncio.run(client.generate("paddleocr-vl-1.6-bf16", LLMMessage.system("Be precise."), [LLMMessage.user("OCR:", (_PNG,))], LLMCallOptions()))
+    assert completions.kwargs == {}
