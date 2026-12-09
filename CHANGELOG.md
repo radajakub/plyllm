@@ -8,7 +8,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
-- Tools (Gemini only): `generate(..., tools=[LLMToolSpec(name, description, parameters)], tool_choice="auto" | "required" | "none")`.
+- Tools in `generate()` (Gemini first; OpenAI, Claude, Grok, Mistral, Metacentrum, vLLM and Ollama in the entries below): `generate(..., tools=[LLMToolSpec(name, description, parameters)], tool_choice="auto" | "required" | "none")`.
   The model's calls come back as `LLMResponse.tool_calls` (`LLMToolCall`), with the text written before them in
   `output_text`. A tool result is `LLMMessage.tool(name, content, call_id)`; an assistant message that called tools is
   `LLMMessage.assistant(text, tool_calls, raw)`. `LLMResponse.raw` is the provider's whole answer as JSON-serializable data
