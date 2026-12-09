@@ -47,9 +47,13 @@ def _chat_message(message: LLMMessage) -> dict[str, Any]:
             raise ValueError("a tool message names the call it answers (LLMMessage.tool with a call id)")
         return {"role": "tool", "tool_call_id": message.tool_call_id, "content": message.content}
     if message.tool_calls:
-        # the reasoning of the call is not sent back: a chat template drops it from earlier turns or renders it into the context, and the text is what counts here
         calls = [{"id": call_id_of(call), "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}} for call in message.tool_calls]
-        return {"role": "assistant", "content": message.content or None, "tool_calls": calls}
+        sent: dict[str, Any] = {"role": "assistant", "content": message.content or None, "tool_calls": calls}
+        # the reasoning of the call goes back in the field vLLM reads for interleaved thinking, which it hands to the chat template as reasoning_content; Qwen3.8's template
+        # renders it for earlier turns unless preserve_thinking is false. A message without it (raw is None) is sent without, and the model does not see its earlier thoughts
+        if message.raw is not None and message.raw.get("reasoning"):
+            sent["reasoning"] = message.raw["reasoning"]
+        return sent
     # a text-only message keeps its plain string content, so requests without images are unchanged. Images go as data URLs before the text, the order
     # of the Qwen3-VL and PaddleOCR-VL examples; a URL rather than a file path, since the server does not share the client's filesystem
     if not message.images:
@@ -126,4 +130,7 @@ class OpenWeightLLMClient(OpenWeightClientBase[OpenWeightLLMModel, ChatCompletio
             calls = _tool_calls(message)
         except ValueError as error:
             raise LLMCallError(FailureKind.UNPARSEABLE, str(error), answer) from error
-        return replace(answer, tool_calls=calls) if calls else answer
+        if not calls:
+            return answer
+        # the reasoning stays with the calls, to be sent back as LLMMessage.raw; a caller that wants the message without it sends raw=None
+        return replace(answer, tool_calls=calls, raw={"reasoning": "\n".join(reasoning)} if reasoning else None)

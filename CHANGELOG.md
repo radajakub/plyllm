@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Tools on the Chat Completions clients (`vllm`, `ollama`): the reasoning of a call that called tools now comes back in `LLMResponse.raw`
+  (`{"reasoning": "..."}`) and is sent back as the `reasoning` field of the assistant message when that message is sent with its `raw`, which vLLM hands
+  to the chat template as `reasoning_content`. Qwen3.8's template renders it for earlier turns by default, so the model sees its own earlier thoughts.
+  Until now (1.8.0) it was left out and `raw` was `None`; a caller that wants a message without it sends `raw=None`.
+
 ## [1.8.0] - 2026-12-09
 
 ### Added

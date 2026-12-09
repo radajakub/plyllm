@@ -75,7 +75,24 @@ def test_a_call_is_read_with_its_id_and_arguments_and_the_reasoning_apart():
     response = _generate(client, [LLMMessage.user("go")], tools=[_MOVE])
     assert response.tool_calls == (LLMToolCall("move", {"action": "C2R2"}, "call-1"),)
     assert response.output_text == "" and response.reasoning == ["the centre"] and response.finish_reason == "tool_calls"
-    assert response.raw is None
+    # the reasoning is kept with the calls for the replay
+    assert response.raw == {"reasoning": "the centre"}
+
+
+def test_a_call_without_reasoning_has_no_raw():
+    client, _ = _client(_completion(None, [("call-1", "move", '{"action": "C2R2"}')]))
+    assert _generate(client, [LLMMessage.user("go")], tools=[_MOVE]).raw is None
+
+
+def test_the_reasoning_of_an_earlier_call_is_sent_back_as_the_reasoning_field_unless_raw_is_none():
+    client, completions = _client(_completion("ok"))
+    call = (LLMToolCall("move", {"action": "1"}, "a"),)
+    kept = [LLMMessage.user("go"), LLMMessage.assistant("", call, {"reasoning": "the centre"}), LLMMessage.tool("move", "ok", "a")]
+    _generate(client, kept, tools=[_MOVE])
+    assert completions.kwargs["messages"][2]["reasoning"] == "the centre"
+    dropped = [LLMMessage.user("go"), LLMMessage.assistant("", call, None), LLMMessage.tool("move", "ok", "a")]
+    _generate(client, dropped, tools=[_MOVE])
+    assert "reasoning" not in completions.kwargs["messages"][2]
 
 
 def test_parallel_calls_come_back_in_order():
