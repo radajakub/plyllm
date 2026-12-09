@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-09
+
 ### Added
 
 - Tools in `generate()` (Gemini first; OpenAI, Claude, Grok, Mistral, Metacentrum, vLLM and Ollama in the entries below): `generate(..., tools=[LLMToolSpec(name, description, parameters)], tool_choice="auto" | "required" | "none")`.
