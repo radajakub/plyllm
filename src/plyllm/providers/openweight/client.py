@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 # private: the helper chat.completions.parse() uses to build the strict schema; a test pins it against SDK upgrades
@@ -8,12 +11,15 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 from pydantic import BaseModel
 
-from plyllm.message import LLMMessage
+from plyllm.client import ToolChoice
+from plyllm.errors import FailureKind, LLMCallError
+from plyllm.message import LLMMessage, LLMToolCall, LLMToolSpec
 from plyllm.options import LLMCallOptions
 from plyllm.providers.openweight.common import OpenWeightClientBase, asks_in_prompt, enforces, json_body, schema_instructions, split_think
 from plyllm.providers.openweight.models import OpenWeightLLMModel
 from plyllm.response import LLMResponse
 from plyllm.tokens import LLMTokens
+from plyllm.utils import call_id_of, parse_tool_arguments
 
 
 def _text_and_reasoning(message: ChatCompletionMessage) -> tuple[str, list[str]]:
@@ -29,7 +35,21 @@ def _text_and_reasoning(message: ChatCompletionMessage) -> tuple[str, list[str]]
     return text, reasoning
 
 
+def _tool_calls(message: ChatCompletionMessage) -> tuple[LLMToolCall, ...]:
+    return tuple(
+        LLMToolCall(call.function.name, parse_tool_arguments(call.function.name, call.function.arguments), call.id) for call in message.tool_calls or [] if call.type == "function"
+    )
+
+
 def _chat_message(message: LLMMessage) -> dict[str, Any]:
+    if message.role == "tool":
+        if message.tool_call_id is None:
+            raise ValueError("a tool message names the call it answers (LLMMessage.tool with a call id)")
+        return {"role": "tool", "tool_call_id": message.tool_call_id, "content": message.content}
+    if message.tool_calls:
+        # the reasoning of the call is not sent back: a chat template drops it from earlier turns or renders it into the context, and the text is what counts here
+        calls = [{"id": call_id_of(call), "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}} for call in message.tool_calls]
+        return {"role": "assistant", "content": message.content or None, "tool_calls": calls}
     # a text-only message keeps its plain string content, so requests without images are unchanged. Images go as data URLs before the text, the order
     # of the Qwen3-VL and PaddleOCR-VL examples; a URL rather than a file path, since the server does not share the client's filesystem
     if not message.images:
@@ -52,6 +72,7 @@ def _tokens(usage: CompletionUsage | None) -> LLMTokens:
 class OpenWeightLLMClient(OpenWeightClientBase[OpenWeightLLMModel, ChatCompletion]):
     # Chat Completions on a server we run, with the sampling and template switches of our registry. A subclass sets
     # the provider, its registry and build()
+    supports_tools = True
 
     def _request(self, model: OpenWeightLLMModel, system: LLMMessage, messages: list[LLMMessage], options: LLMCallOptions, output_schema: type[BaseModel] | None) -> dict[str, Any]:
         params = model.extract_params(options)
@@ -70,6 +91,11 @@ class OpenWeightLLMClient(OpenWeightClientBase[OpenWeightLLMModel, ChatCompletio
             # rather than inside the SDK, so one that does not fit keeps its raw text and tokens
             kwargs["response_format"] = type_to_response_format_param(output_schema)
         return kwargs
+
+    def _apply_tools(self, kwargs: dict[str, Any], tools: Sequence[LLMToolSpec], tool_choice: ToolChoice) -> None:
+        # a server only parses the calls when it was started with --enable-auto-tool-choice and a --tool-call-parser (vLLM); "required" is enforced by constrained decoding
+        kwargs["tools"] = [{"type": "function", "function": {"name": tool.name, "description": tool.description, "parameters": tool.parameters}} for tool in tools]
+        kwargs["tool_choice"] = tool_choice
 
     def _apply_seed(self, kwargs: dict[str, Any], seed: int) -> bool:
         # Chat Completions takes a per-request seed; whether a server's sampler honours it is the server's, not checked here
@@ -95,4 +121,9 @@ class OpenWeightLLMClient(OpenWeightClientBase[OpenWeightLLMModel, ChatCompletio
         if message.refusal:
             raise self._refused(model, message.refusal, output_text, reasoning, tokens)
 
-        return self._answer(model, output_text, reasoning, tokens, output_schema)
+        answer = self._answer(model, output_text, reasoning, tokens, output_schema)
+        try:
+            calls = _tool_calls(message)
+        except ValueError as error:
+            raise LLMCallError(FailureKind.UNPARSEABLE, str(error), answer) from error
+        return replace(answer, tool_calls=calls) if calls else answer

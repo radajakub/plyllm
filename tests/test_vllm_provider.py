@@ -81,6 +81,7 @@ def test_the_registry_uses_plyserves_served_names():
     assert {model.model_name for model in vllm_models()} == {
         "qwen-3.8-27b-fp8",
         "qwen-3.8-27b-fp8-mtp",
+        "qwen-3.8-27b-fp8-tools",
         "gemma-4-31b-fp8",
         "qwen-3-vl-30b-a3b-thinking-fp8",
         "paddleocr-vl-1.6-bf16",

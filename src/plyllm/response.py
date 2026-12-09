@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TypeVar, overload
+from typing import Any, TypeVar, overload
 
 from pydantic import BaseModel
 
 from plyllm.decision import DecisionAnswer
+from plyllm.message import LLMToolCall
 from plyllm.providers.providers import Provider
 from plyllm.tokens import EmbeddingTokens, LLMTokens
 
@@ -48,6 +49,10 @@ class LLMResponse:
     finish_reason: str | None = None
     # the transport retries this call took before its answer arrived (0 for a batch request)
     retries: int = 0
+    # the tools the model called, in order; empty for an answer in text. output_text holds the text written before them
+    tool_calls: tuple[LLMToolCall, ...] = ()
+    # the provider's own form of the whole answer, to send back as LLMMessage.raw in the next request; None when the provider needs none or it was not asked for tools
+    raw: dict[str, Any] | None = None
 
     @classmethod
     def from_parts(

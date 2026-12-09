@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from collections.abc import Sequence
 from typing import Any
 
 from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncOpenAI, NotFoundError
@@ -26,15 +27,16 @@ from openai.types.responses import Response
 from pydantic import BaseModel
 
 from plyllm.batch import BatchJob
-from plyllm.client import LLMClient
+from plyllm.client import LLMClient, ToolChoice
 from plyllm.decision import Choice, ChoiceAnswer, DecisionAnswer, DecisionQuestion, Predicate, PredicateAnswer, RefusedAnswer, ScoreAnswer, ScoreProbability
 from plyllm.errors import FailureKind, LLMCallError, retryable_status, status_kind
 from plyllm.llm_config import DEFAULT_PROMPT_CACHE_KEY, LLMConfig
-from plyllm.message import LLMMessage
+from plyllm.message import LLMMessage, LLMToolSpec
 from plyllm.model import DecisionModel, EmbeddingModel
 from plyllm.options import LLMCallOptions
 from plyllm.providers.openai.models import OpenAILLMModel, openai_decision_models, openai_embedding_models, openai_models
 from plyllm.providers.providers import Provider
+from plyllm.providers.responses_tools import input_items, request_fields, with_tool_calls
 from plyllm.response import DecisionResponse, EmbeddingBatch, LLMResponse
 from plyllm.tokens import EmbeddingTokens, LLMTokens
 
@@ -159,6 +161,7 @@ def responses_tokens(usage: Any) -> LLMTokens:
 
 class OpenAILLMClient(LLMClient[OpenAILLMModel, Response]):
     provider_key = Provider.OPENAI
+    supports_tools = True
     _retry_errors = _RETRY_ERRORS
     supports_batch = True
     max_batch_requests = _MAX_BATCH_REQUESTS
@@ -208,7 +211,7 @@ class OpenAILLMClient(LLMClient[OpenAILLMModel, Response]):
         kwargs: dict[str, Any] = dict(
             model=model.model_string,
             instructions=system.content,
-            input=[message.to_dict() for message in messages],
+            input=[item for message in messages for item in input_items(message)],
             store=False,
             prompt_cache_key=self._prompt_cache_key,
             **params,
@@ -218,6 +221,9 @@ class OpenAILLMClient(LLMClient[OpenAILLMModel, Response]):
             # rather than inside the SDK, so one that does not fit keeps its raw text and tokens
             kwargs["text"] = {"format": type_to_text_format_param(output_schema)}
         return kwargs
+
+    def _apply_tools(self, kwargs: dict[str, Any], tools: Sequence[LLMToolSpec], tool_choice: ToolChoice) -> None:
+        kwargs.update(request_fields(tools, tool_choice))
 
     async def _send(self, kwargs: dict[str, Any]) -> Response:
         return await self._client.responses.create(**kwargs)
@@ -238,7 +244,11 @@ class OpenAILLMClient(LLMClient[OpenAILLMModel, Response]):
         if refusal is not None:
             raise self._refused(model, refusal, refusal, reasoning, tokens)
 
-        return self._answer(model, response.output_text, reasoning, tokens, output_schema)
+        answer = self._answer(model, response.output_text, reasoning, tokens, output_schema)
+        try:
+            return with_tool_calls(answer, response)
+        except ValueError as error:
+            raise LLMCallError(FailureKind.UNPARSEABLE, str(error), answer) from error
 
     async def _submit_batch(self, model: OpenAILLMModel, requests: list[tuple[str, dict[str, Any]]]) -> str:
         # the model is in every line's body (from _request), so the batch itself needs none

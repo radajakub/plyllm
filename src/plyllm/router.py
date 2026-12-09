@@ -8,10 +8,10 @@ from pydantic import BaseModel
 
 from plyllm.batch import DEFAULT_POLL_INTERVAL, BatchRequest, BatchStore
 from plyllm.batch_run import BatchRun, cancel_batches
-from plyllm.client import LLMClient
+from plyllm.client import LLMClient, ToolChoice
 from plyllm.decision import DecisionQuestion
 from plyllm.llm_config import LLMConfig
-from plyllm.message import LLMMessage
+from plyllm.message import LLMMessage, LLMToolSpec
 from plyllm.model import DecisionModel, EmbeddingModel, EmbeddingTask, LLMModel
 from plyllm.model_config import DecisionModelConfig, EmbeddingModelConfig, ModelConfig
 from plyllm.providers.providers import Provider
@@ -124,6 +124,8 @@ class LLM:
         messages: list[LLMMessage],
         output_schema: type[BaseModel] | None = None,
         seed: int | None = None,
+        tools: Sequence[LLMToolSpec] = (),
+        tool_choice: ToolChoice = "auto",
     ) -> LLMResponse:
         # the seed is per call; response.seed says whether the provider took it
         client = self._route(model_config.provider)
@@ -134,6 +136,8 @@ class LLM:
             model_config.options,
             output_schema,
             seed,
+            tools,
+            tool_choice,
         )
 
     def batch(

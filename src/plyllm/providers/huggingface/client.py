@@ -3,15 +3,16 @@ from __future__ import annotations
 # The Hugging Face SDKs are optional and imported at runtime only when this provider is used.
 # pyright: reportMissingImports=false
 import asyncio
+from collections.abc import Sequence
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from plyllm.client import LLMClient
+from plyllm.client import LLMClient, ToolChoice
 from plyllm.errors import FailureKind
 from plyllm.llm_config import HuggingFaceProviderConfig, LLMConfig
-from plyllm.message import LLMMessage
+from plyllm.message import LLMMessage, LLMToolSpec
 from plyllm.model import EmbeddingModel, LLMModel
 from plyllm.options import LLMCallOptions
 from plyllm.providers.huggingface.models import huggingface_embedding_models
@@ -131,6 +132,8 @@ class HuggingFaceLLMClient(LLMClient[LLMModel, None]):
         options: LLMCallOptions,
         output_schema: type[BaseModel] | None = None,
         seed: int | None = None,
+        tools: Sequence[LLMToolSpec] = (),
+        tool_choice: ToolChoice = "auto",
     ) -> LLMResponse:
         raise NotImplementedError("HuggingFace generate is not supported yet")
 

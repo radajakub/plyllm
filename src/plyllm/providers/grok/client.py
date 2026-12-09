@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncOpenAI
@@ -9,13 +10,14 @@ from openai.lib._parsing._responses import type_to_text_format_param
 from openai.types.responses import Response
 from pydantic import BaseModel
 
-from plyllm.client import LLMClient
-from plyllm.errors import FailureKind, retryable_status, status_kind
+from plyllm.client import LLMClient, ToolChoice
+from plyllm.errors import FailureKind, LLMCallError, retryable_status, status_kind
 from plyllm.llm_config import DEFAULT_PROMPT_CACHE_KEY, LLMConfig
-from plyllm.message import LLMMessage
+from plyllm.message import LLMMessage, LLMToolSpec
 from plyllm.options import LLMCallOptions
 from plyllm.providers.grok.models import GrokLLMModel, grok_models
 from plyllm.providers.providers import Provider
+from plyllm.providers.responses_tools import input_items, request_fields, with_tool_calls
 from plyllm.response import LLMResponse
 from plyllm.tokens import LLMTokens
 
@@ -57,6 +59,7 @@ def responses_tokens(usage: Any) -> LLMTokens:
 
 class GrokLLMClient(LLMClient[GrokLLMModel, Response]):
     provider_key = Provider.GROK
+    supports_tools = True
     _retry_errors = _RETRY_ERRORS
 
     def __init__(self, client: AsyncOpenAI, concurrency: int | None = None, prompt_cache_key: str = DEFAULT_PROMPT_CACHE_KEY) -> None:
@@ -97,7 +100,7 @@ class GrokLLMClient(LLMClient[GrokLLMModel, Response]):
         kwargs: dict[str, Any] = dict(
             model=model.model_string,
             instructions=system.content,
-            input=[message.to_dict() for message in messages],
+            input=[item for message in messages for item in input_items(message)],
             store=False,
             prompt_cache_key=self._prompt_cache_key,
             **params,
@@ -107,6 +110,9 @@ class GrokLLMClient(LLMClient[GrokLLMModel, Response]):
             # rather than inside the SDK, so one that does not fit keeps its raw text and tokens
             kwargs["text"] = {"format": type_to_text_format_param(output_schema)}
         return kwargs
+
+    def _apply_tools(self, kwargs: dict[str, Any], tools: Sequence[LLMToolSpec], tool_choice: ToolChoice) -> None:
+        kwargs.update(request_fields(tools, tool_choice))
 
     async def _send(self, kwargs: dict[str, Any]) -> Response:
         return await self._client.responses.create(**kwargs)
@@ -127,4 +133,8 @@ class GrokLLMClient(LLMClient[GrokLLMModel, Response]):
         if refusal is not None:
             raise self._refused(model, refusal, refusal, reasoning, tokens)
 
-        return self._answer(model, response.output_text, reasoning, tokens, output_schema)
+        answer = self._answer(model, response.output_text, reasoning, tokens, output_schema)
+        try:
+            return with_tool_calls(answer, response)
+        except ValueError as error:
+            raise LLMCallError(FailureKind.UNPARSEABLE, str(error), answer) from error

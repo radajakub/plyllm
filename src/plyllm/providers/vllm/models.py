@@ -51,6 +51,17 @@ def vllm_models() -> list[OpenWeightLLMModel]:
             schema_delivery=SchemaDelivery.PROMPT_AND_ENFORCED,
             supported_reasoning=_QWEN3_8_REASONING,
         ),
+        # the same checkpoint served with the tool-call parser, for tools: the server differs, the requests do not
+        OpenWeightLLMModel(
+            "qwen-3.8-27b-fp8-tools",
+            sampling_thinking=_QWEN3_8_THINKING,
+            sampling_no_thinking=_QWEN3_8_NO_THINKING,
+            template_thinking=_THINKING,
+            template_no_thinking=_NO_THINKING,
+            thinking=True,
+            schema_delivery=SchemaDelivery.PROMPT_AND_ENFORCED,
+            supported_reasoning=_QWEN3_8_REASONING,
+        ),
         OpenWeightLLMModel(
             "gemma-4-31b-fp8",
             sampling_thinking=_GEMMA4,

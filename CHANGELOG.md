@@ -8,6 +8,34 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- Tools (Gemini only): `generate(..., tools=[LLMToolSpec(name, description, parameters)], tool_choice="auto" | "required" | "none")`.
+  The model's calls come back as `LLMResponse.tool_calls` (`LLMToolCall`), with the text written before them in
+  `output_text`. A tool result is `LLMMessage.tool(name, content, call_id)`; an assistant message that called tools is
+  `LLMMessage.assistant(text, tool_calls, raw)`. `LLMResponse.raw` is the provider's whole answer as JSON-serializable data
+  (for Gemini the content with its thought signatures); send it back as `LLMMessage.raw`, because Gemini 3 rejects a replayed
+  function call without its signature. The SDK never runs a function itself. A provider without tool support raises
+  `NotImplementedError` before sending; tools cannot be combined with a structured output schema. Requests without tools are
+  unchanged. `LLMMessage.to_dict()` raises for a message with tool calls or results.
+- Tools on the Chat Completions clients (`vllm`, `ollama`): the same `tools` and `tool_choice`, sent as `function` tools. A call comes
+  back with its id and arguments; arguments that are not a JSON object raise `LLMCallError` (`UNPARSEABLE`) with the answer kept. The
+  reasoning of an earlier call is not sent back (`LLMResponse.raw` is `None`). A vLLM server parses calls only when started with
+  `--enable-auto-tool-choice` and a `--tool-call-parser`.
+- Gemini: the results of parallel calls are sent as the parts of one user turn.
+- Tools on OpenAI (Responses API): function tools (not strict), `tool_choice`, and `include: reasoning.encrypted_content`, so a stateless request
+  (`store=False`) can replay the answer. `LLMResponse.raw` is `{"items": [...]}`, the output items (reasoning, text, calls), sent back whole as
+  `LLMMessage.raw`; a result is a `function_call_output` item.
+- Tools on Claude (Messages API): `tools` with `input_schema`, and `tool_choice` (`required` is the API's `any`, which some models and thinking modes
+  refuse with a 400, and which skips thinking). `LLMResponse.raw` is `{"content": [...]}`, the thinking blocks with their signatures, text and `tool_use`
+  blocks, sent back unchanged; the results of one answer's calls are the blocks of one user message.
+- `plyllm.utils.parse_tool_arguments` and `call_id_of`, shared by the clients.
+- Metacentrum model `kimi-k3.1-pro`, which replaced `kimi-k3` on 2026-11-05 (e-INFRA news), with `kimi-k3`'s settings (not probed). `kimi-k3` is retired, so
+  a new call under that name is refused, since the name may now route to the new model; recorded results that name it still resolve.
+- Tools on Grok and Metacentrum (the Responses API, with OpenAI's shared code in `plyllm.providers.responses_tools`): Grok asks for the
+  encrypted reasoning and replays the output items; Metacentrum sends the tools without asking for it, since whether a hosted model takes tools,
+  and replays its reasoning items, is the model's and the e-INFRA server's.
+- Tools on Mistral: nested function tools, `tool_choice` (`required` is the API's `any`), a `tool` message with the tool's name and the call id, and the
+  whole assistant message (its thinking chunks included) sent back as `LLMMessage.raw`. Arguments may come as a JSON string or an object.
+
 - Images in user messages: `LLMImage` (bytes and media type, `LLMImage.from_path`) and
   `LLMMessage.user(content, images=...)`. Only a model with `vision=True` takes them; every other model raises
   `ValueError` before sending, as does an image in a system or assistant message. The vLLM and Ollama clients send

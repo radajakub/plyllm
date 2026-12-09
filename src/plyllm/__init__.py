@@ -1,5 +1,6 @@
 from plyllm.batch import DEFAULT_POLL_INTERVAL, BatchJob, BatchOutcome, BatchRequest, BatchStore, JsonBatchStore
 from plyllm.batch_run import BatchRun
+from plyllm.client import ToolChoice
 from plyllm.decision import (
     Choice,
     ChoiceAnswer,
@@ -29,7 +30,7 @@ from plyllm.llm_config import (
     OpenAIProviderConfig,
     VllmProviderConfig,
 )
-from plyllm.message import LLMImage, LLMMessage, MessageRole
+from plyllm.message import LLMImage, LLMMessage, LLMToolCall, LLMToolSpec, MessageRole
 from plyllm.model import DecisionModel, EmbeddingModel, EmbeddingTask, LLMModel
 from plyllm.model_config import DecisionModelConfig, EmbeddingModelConfig, ModelConfig, options_to_string, parse_options
 from plyllm.options import LLMCallOptions, ReasoningEffort
@@ -73,6 +74,9 @@ __all__ = [
     "HuggingFaceProviderConfig",
     "LLMMessage",
     "LLMImage",
+    "LLMToolCall",
+    "LLMToolSpec",
+    "ToolChoice",
     "MessageRole",
     "LLMModel",
     "EmbeddingModel",

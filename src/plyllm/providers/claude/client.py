@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, Literal, cast
 
 from anthropic import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncAnthropic, transform_schema
@@ -11,15 +13,16 @@ from anthropic.types.messages.batch_create_params import Request
 from pydantic import BaseModel
 
 from plyllm.batch import BatchJob
-from plyllm.client import LLMClient
+from plyllm.client import LLMClient, ToolChoice
 from plyllm.errors import FailureKind, LLMCallError, retryable_status, status_kind
 from plyllm.llm_config import LLMConfig
-from plyllm.message import LLMMessage, MessageRole
+from plyllm.message import LLMMessage, LLMToolCall, LLMToolSpec, MessageRole
 from plyllm.options import LLMCallOptions
 from plyllm.providers.claude.models import ClaudeLLMModel, claude_models
 from plyllm.providers.providers import Provider
 from plyllm.response import LLMResponse
 from plyllm.tokens import LLMTokens
+from plyllm.utils import call_id_of
 
 AnthropicRoles = Literal["user", "assistant", "system"]
 
@@ -35,6 +38,51 @@ _MAX_BATCH_BYTES = 256 * 1024 * 1024
 _CUSTOM_ID = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 # the error of a request that failed inside a batch, by its type; the rest are the request's or the account's fault
 _BATCH_ERROR_KINDS = {"rate_limit_error": FailureKind.RATE_LIMIT, "timeout_error": FailureKind.TIMEOUT}
+
+
+_TOOL_CHOICES = {"auto": "auto", "required": "any", "none": "none"}
+
+
+def _blocks_of(message: Message) -> list[dict[str, Any]]:
+    # the answer's content as the API wants it back: thinking blocks with their signatures, text and tool calls, unchanged. Only the fields the API takes in a request are kept
+    blocks: list[dict[str, Any]] = []
+    for block in message.content:
+        if block.type == "text":
+            blocks.append({"type": "text", "text": block.text})
+        elif block.type == "thinking":
+            blocks.append({"type": "thinking", "thinking": block.thinking, "signature": block.signature})
+        elif block.type == "redacted_thinking":
+            blocks.append({"type": "redacted_thinking", "data": block.data})
+        elif block.type == "tool_use":
+            blocks.append({"type": "tool_use", "id": block.id, "name": block.name, "input": block.input})
+    return blocks
+
+
+def _messages(messages: list[LLMMessage]) -> list[MessageParam]:
+    # the results of one answer's calls are the blocks of one user message, which they must start (the API rejects text before a result)
+    contents: list[MessageParam] = []
+    last_was_result = False
+    for message in messages:
+        if message.role == "tool":
+            if message.tool_call_id is None:
+                raise ValueError("a tool message names the call it answers (LLMMessage.tool with a call id)")
+            result = {"type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.content}
+            if last_was_result:
+                cast(list[Any], contents[-1]["content"]).append(result)
+            else:
+                contents.append(cast(MessageParam, {"role": "user", "content": [result]}))
+            last_was_result = True
+            continue
+        last_was_result = False
+        if message.raw is not None:
+            contents.append(cast(MessageParam, {"role": "assistant", "content": message.raw["content"]}))
+        elif message.tool_calls:
+            text = [{"type": "text", "text": message.content}] if message.content else []
+            calls = [{"type": "tool_use", "id": call_id_of(call), "name": call.name, "input": call.arguments} for call in message.tool_calls]
+            contents.append(cast(MessageParam, {"role": "assistant", "content": [*text, *calls]}))
+        else:
+            contents.append(MessageParam(role=_ROLE_MAP[message.role], content=message.content))
+    return contents
 
 
 def _thinking_summaries(message: Message) -> list[str]:
@@ -66,6 +114,7 @@ def message_tokens(usage: Usage) -> LLMTokens:
 
 class ClaudeLLMClient(LLMClient[ClaudeLLMModel, Message]):
     provider_key = Provider.CLAUDE
+    supports_tools = True
     _retry_errors = _RETRY_ERRORS
     supports_batch = True
     max_batch_requests = _MAX_BATCH_REQUESTS
@@ -111,7 +160,7 @@ class ClaudeLLMClient(LLMClient[ClaudeLLMModel, Message]):
         # recommend the 1-hour TTL, since a batch spreads requests over a longer time and hits a 5-minute
         # cache less often; but a 1-hour write costs more. Decide once the paid check shows the batch hit rate.
         system_blocks: list[TextBlockParam] = [{"type": "text", "text": system.content, "cache_control": {"type": "ephemeral"}}]
-        contents: list[MessageParam] = [MessageParam(role=_ROLE_MAP[message.role], content=message.content) for message in messages]
+        contents = _messages(messages)
 
         kwargs: dict[str, Any] = dict(model=model.model_string, system=system_blocks, messages=contents, **params)
         if output_schema is not None:
@@ -119,6 +168,11 @@ class ClaudeLLMClient(LLMClient[ClaudeLLMModel, Message]):
             # LLMClient._answer rather than inside the SDK, which would fail on a refusal before we saw it
             kwargs["output_config"] = {**kwargs.get("output_config", {}), "format": {"type": "json_schema", "schema": transform_schema(output_schema.model_json_schema())}}
         return kwargs
+
+    def _apply_tools(self, kwargs: dict[str, Any], tools: Sequence[LLMToolSpec], tool_choice: ToolChoice) -> None:
+        # a forced call ("required" is the API's "any") is refused with some thinking modes and models (it is a 400 from the API, not checked here), and a forced call skips thinking
+        kwargs["tools"] = [{"name": tool.name, "description": tool.description, "input_schema": tool.parameters} for tool in tools]
+        kwargs["tool_choice"] = {"type": _TOOL_CHOICES[tool_choice]}
 
     async def _send(self, kwargs: dict[str, Any]) -> Message:
         # not streamed, so the client timeout caps the whole answer: raise CLAUDE_TIMEOUT for long max-effort runs
@@ -140,7 +194,11 @@ class ClaudeLLMClient(LLMClient[ClaudeLLMModel, Message]):
             category = details.category if details is not None else None
             raise self._refused(model, f"category {category}", output_text, reasoning, tokens)
 
-        return self._answer(model, output_text, reasoning, tokens, output_schema)
+        answer = self._answer(model, output_text, reasoning, tokens, output_schema)
+        calls = tuple(LLMToolCall(block.name, dict(block.input), block.id) for block in response.content if block.type == "tool_use")
+        if not calls:
+            return answer
+        return replace(answer, tool_calls=calls, raw={"content": _blocks_of(response)})
 
     def _check_batch_id(self, request_id: str) -> None:
         if not _CUSTOM_ID.match(request_id):

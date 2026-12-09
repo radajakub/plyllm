@@ -118,6 +118,11 @@ def test_thinking_off_uses_the_switch_each_template_reads():
     for name in ("qwen-3.5", "qwen-3.8-27b", "qwen-3.8-flash-next"):
         assert _model(name).extract_extra_body(LLMCallOptions())["chat_template_kwargs"] == {"enable_thinking": False}
     assert _model("kimi-k3").extract_extra_body(LLMCallOptions()) == {"chat_template_kwargs": {"thinking": False}}
+    assert _model("kimi-k3.1-pro").extract_extra_body(LLMCallOptions()) == {"chat_template_kwargs": {"thinking": False}}
+
+
+def test_kimi_k3_1_pro_is_served_and_the_kimi_k3_it_replaced_is_retired():
+    assert not _model("kimi-k3.1-pro").retired and _model("kimi-k3").retired
 
 
 def test_models_that_reason_whatever_is_sent_refuse_thinking_off():

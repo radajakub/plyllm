@@ -52,7 +52,7 @@ def test_models_whose_default_effort_is_none_need_an_effort_to_reason(name: str)
         _model(name).extract_params(LLMCallOptions(thinking_enabled=True))
 
 
-@pytest.mark.parametrize("name", ["gpt-5.5", "grok-4.3", "gemini-2.5-flash", "mistral-small-4", "claude-haiku-4.5", "kimi-k3"])
+@pytest.mark.parametrize("name", ["gpt-5.5", "grok-4.3", "gemini-2.5-flash", "mistral-small-4", "claude-haiku-4.5", "kimi-k3.1-pro"])
 def test_an_effort_with_thinking_off_is_refused_where_it_would_be_ignored_or_turn_reasoning_on(name: str):
     with pytest.raises(ValueError, match="only with thinking enabled"):
         _model(name).extract_params(LLMCallOptions(thinking_enabled=False, reasoning_effort="high"))

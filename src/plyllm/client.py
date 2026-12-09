@@ -5,7 +5,7 @@ import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -14,7 +14,7 @@ from plyllm.concurrency import ProviderSemaphore, safe_call
 from plyllm.decision import Choice, DecisionQuestion, Score, check_questions
 from plyllm.errors import FailureKind, LLMCallError, as_call_error
 from plyllm.llm_config import DEFAULT_CONCURRENCY, LLMConfig
-from plyllm.message import LLMMessage
+from plyllm.message import LLMMessage, LLMToolSpec
 from plyllm.model import RETIRED_MESSAGE, DecisionModel, EmbeddingModel, EmbeddingTask, LLMModel
 from plyllm.options import LLMCallOptions
 from plyllm.providers.providers import Provider
@@ -29,6 +29,8 @@ T = TypeVar("T")
 ModelT = TypeVar("ModelT", bound=LLMModel)
 # the SDK object a provider's generation call returns, which _parse reads
 ResponseT = TypeVar("ResponseT")
+# "auto": the model may call a tool or answer in text; "required": it must call one; "none": it may not
+ToolChoice = Literal["auto", "required", "none"]
 # what a call ends in: an answer, or a failure that may carry the answer that did arrive
 CallResult = TypeVar("CallResult", LLMResponse, LLMCallError)
 
@@ -54,12 +56,25 @@ def check_images(model: LLMModel, system: LLMMessage, messages: Sequence[LLMMess
             raise ValueError(f"Model {model.model_name} does not take images")
 
 
+def check_tools(client: LLMClient[Any, Any], tools: Sequence[LLMToolSpec], messages: Sequence[LLMMessage], output_schema: type[BaseModel] | None) -> None:
+    # before anything is sent: a provider without tool support would drop the tools or fail at the provider
+    used = bool(tools) or any(message.role == "tool" or message.tool_calls or message.raw is not None for message in messages)
+    if used and not client.supports_tools:
+        raise NotImplementedError(f"{client.provider_key.value} takes no tools in plyllm yet")
+    if tools and output_schema is not None:
+        raise ValueError("tools and a structured output schema cannot be combined")
+    if len({tool.name for tool in tools}) != len(tools):
+        raise ValueError("tool names must be unique")
+
+
 class LLMClient(ABC, Generic[ModelT, ResponseT]):
     provider_key: Provider
     # in-flight requests when the caller sets no concurrency; a provider with a tighter quota lowers it
     default_concurrency: int = DEFAULT_CONCURRENCY
     # the SDK exceptions a failed generation may be retried on; `_should_retry_on_error` decides which instances are
     _retry_errors: tuple[type[Exception], ...]
+    # a provider that takes tools sets this and implements _apply_tools, and formats tool messages in _request; generate() refuses the others
+    supports_tools: bool = False
     # a provider with a batch API sets these and implements the _batch hooks; BatchRun refuses the others
     supports_batch: bool = False
     # what one provider batch may hold: requests, and bytes as _batch_size counts them. A larger call is split
@@ -281,12 +296,17 @@ class LLMClient(ABC, Generic[ModelT, ResponseT]):
         options: LLMCallOptions,
         output_schema: type[BaseModel] | None = None,
         seed: int | None = None,
+        tools: Sequence[LLMToolSpec] = (),
+        tool_choice: ToolChoice = "auto",
     ) -> LLMResponse:
         # the same sequence for every provider. The steps are kept apart so a batch request carries exactly the
         # body generate() sends and its results are read the same way: the same body means the same measurement
         model = self._resolve_for_generate(model_name, output_schema)
         check_images(model, system, messages)
+        check_tools(self, tools, messages, output_schema)
         kwargs = self._request(model, system, messages, options, output_schema)
+        if tools:
+            self._apply_tools(kwargs, tools, tool_choice)
 
         # the seed belongs to this call, not to the model config, so it is added after the body and batches carry none
         applied = seed if seed is not None and self._apply_seed(kwargs, seed) else None
@@ -309,6 +329,10 @@ class LLMClient(ABC, Generic[ModelT, ResponseT]):
             # an answer that arrived and failed (unparseable, refused) records them as well
             stamped(error, **call)
             raise
+
+    def _apply_tools(self, kwargs: dict[str, Any], tools: Sequence[LLMToolSpec], tool_choice: ToolChoice) -> None:
+        # puts the tools into the request kwargs; only a provider with supports_tools gets here
+        raise NotImplementedError
 
     def _apply_seed(self, kwargs: dict[str, Any], seed: int) -> bool:
         # puts the seed into the request kwargs and returns True; a provider whose API takes no seed keeps this default

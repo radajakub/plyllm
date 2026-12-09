@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import httpx
 from google import genai
 from google.genai.errors import APIError
 from google.genai.types import (
+    AutomaticFunctionCallingConfig,
     BatchJob,
     Candidate,
     Content,
@@ -14,20 +17,27 @@ from google.genai.types import (
     EmbedContentConfig,
     EmbedContentResponse,
     FinishReason,
+    FunctionCall,
+    FunctionCallingConfig,
+    FunctionCallingConfigMode,
+    FunctionDeclaration,
+    FunctionResponse,
     GenerateContentConfig,
     GenerateContentResponse,
     GenerateContentResponseUsageMetadata,
     HttpOptions,
     InlinedRequest,
     Part,
+    Tool,
+    ToolConfig,
 )
 from pydantic import BaseModel
 
 from plyllm.batch import BatchJob as StoredBatchJob
-from plyllm.client import LLMClient
+from plyllm.client import LLMClient, ToolChoice
 from plyllm.errors import FailureKind, LLMCallError, retryable_status, status_kind
 from plyllm.llm_config import LLMConfig
-from plyllm.message import LLMMessage
+from plyllm.message import LLMMessage, LLMToolCall, LLMToolSpec
 from plyllm.model import EmbeddingModel
 from plyllm.options import LLMCallOptions
 from plyllm.providers.gemini.models import GeminiLLMModel, gemini_embedding_models, gemini_models
@@ -40,6 +50,7 @@ from plyllm.tokens import EmbeddingTokens, LLMTokens
 # pinned to httpx (see build), so httpx's types are the only transport failures it can raise.
 _RETRY_ERRORS = (APIError, httpx.TransportError)
 _ROLE_MAP = {"user": "user", "assistant": "model", "system": "user"}
+_TOOL_MODES = {"auto": FunctionCallingConfigMode.AUTO, "required": FunctionCallingConfigMode.ANY, "none": FunctionCallingConfigMode.NONE}
 # finish reasons that mean the answer was withheld on policy grounds, not cut short or failed
 _BLOCKED_FINISH = frozenset({FinishReason.SAFETY, FinishReason.BLOCKLIST, FinishReason.PROHIBITED_CONTENT, FinishReason.SPII, FinishReason.RECITATION})
 # inline requests "keep the total request size under 20MB" (https://ai.google.dev/gemini-api/docs/batch-api). _batch_size
@@ -140,6 +151,24 @@ def _extract_reasoning(response: GenerateContentResponse) -> list[str]:
     return [part.text for part in response.parts if part.thought and part.text is not None]
 
 
+def _content(message: LLMMessage) -> Content:
+    # a tool result is a user turn holding a function response; an assistant message that came from Gemini is sent back as it came (its thought
+    # signatures live in its parts); a written one has its text and then its calls
+    if message.role == "tool":
+        if message.tool_name is None:
+            raise ValueError("a tool message names the tool it answers (LLMMessage.tool)")
+        return Content(role="user", parts=[Part(function_response=FunctionResponse(name=message.tool_name, id=message.tool_call_id, response={"result": message.content}))])
+    if message.raw is not None:
+        return Content.model_validate(message.raw)
+    parts = [Part(text=message.content)] if message.content or not message.tool_calls else []
+    parts.extend(Part(function_call=FunctionCall(name=call.name, args=call.arguments, id=call.id)) for call in message.tool_calls)
+    return Content(role=_ROLE_MAP[message.role], parts=parts)
+
+
+def _tool_calls(response: GenerateContentResponse) -> tuple[LLMToolCall, ...]:
+    return tuple(LLMToolCall(call.name or "", dict(call.args or {}), call.id) for call in response.function_calls or [])
+
+
 def _embedding_vectors(response: EmbedContentResponse) -> list[list[float]]:
     vectors: list[list[float]] = []
     for index, embedding in enumerate(response.embeddings or []):
@@ -164,6 +193,7 @@ class GeminiLLMClient(LLMClient[GeminiLLMModel, GenerateContentResponse]):
     provider_key = Provider.GEMINI
     _retry_errors = _RETRY_ERRORS
     supports_batch = True
+    supports_tools = True
     max_batch_requests = _MAX_BATCH_REQUESTS
     max_batch_bytes = _MAX_BATCH_BYTES
 
@@ -221,8 +251,23 @@ class GeminiLLMClient(LLMClient[GeminiLLMModel, GenerateContentResponse]):
             params.response_mime_type = "application/json"
             params.response_schema = output_schema
 
-        contents: list[ContentUnion] = [Content(role=_ROLE_MAP[message.role], parts=[Part(text=message.content)]) for message in messages]
-        return dict(model=model.model_string, contents=contents, config=params)
+        contents: list[Content] = []
+        for index, message in enumerate(messages):
+            content = _content(message)
+            # the results of parallel calls are the parts of one user turn, which is what Gemini asks for ("all function calls followed by all function responses")
+            if message.role == "tool" and index > 0 and messages[index - 1].role == "tool":
+                contents[-1].parts = [*(contents[-1].parts or []), *(content.parts or [])]
+            else:
+                contents.append(content)
+        return dict(model=model.model_string, contents=list[ContentUnion](contents), config=params)
+
+    def _apply_tools(self, kwargs: dict[str, Any], tools: Sequence[LLMToolSpec], tool_choice: ToolChoice) -> None:
+        # the declarations are plain, so the SDK never runs a function itself (automatic function calling off); the app runs the tool
+        declarations = [FunctionDeclaration(name=tool.name, description=tool.description, parameters_json_schema=tool.parameters) for tool in tools]
+        config: GenerateContentConfig = kwargs["config"]
+        config.tools = [Tool(function_declarations=declarations)]
+        config.tool_config = ToolConfig(function_calling_config=FunctionCallingConfig(mode=_TOOL_MODES[tool_choice]))
+        config.automatic_function_calling = AutomaticFunctionCallingConfig(disable=True)
 
     def _apply_seed(self, kwargs: dict[str, Any], seed: int) -> bool:
         # the seed is a field of the config extract_params built for this call, as system_instruction is; continuation hops keep it
@@ -263,7 +308,9 @@ class GeminiLLMClient(LLMClient[GeminiLLMModel, GenerateContentResponse]):
         )
 
         reasoning = _extract_reasoning(response)
-        output_text = response.text or ""
+        calls = _tool_calls(response)
+        # response.text warns when the answer has a function call, so the text is read from the parts then
+        output_text = "".join(part.text for part in response.parts or [] if part.text and not part.thought) if calls else response.text or ""
 
         prompt_blocked = _prompt_blocked(response)
         if prompt_blocked is not None:
@@ -274,7 +321,12 @@ class GeminiLLMClient(LLMClient[GeminiLLMModel, GenerateContentResponse]):
         if blocked is not None:
             raise self._refused(model, blocked, output_text, reasoning, tokens)
 
-        return self._answer(model, output_text, reasoning, tokens, output_schema)
+        answer = self._answer(model, output_text, reasoning, tokens, output_schema)
+        if not calls:
+            return answer
+        # the whole content, thought parts and signatures included, to send back as the assistant message of the next request
+        content = response.candidates[0].content if response.candidates else None
+        return replace(answer, tool_calls=calls, raw=content.model_dump(mode="json", exclude_none=True) if content is not None else None)
 
     def _batch_size(self, request_id: str, body: dict[str, Any]) -> int:
         return _inline_size(request_id, body)

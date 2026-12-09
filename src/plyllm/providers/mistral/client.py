@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import httpx2
@@ -13,15 +15,16 @@ from mistralai.extra import response_format_from_pydantic_model
 from pydantic import BaseModel
 
 from plyllm.batch import BatchJob as StoredBatchJob
-from plyllm.client import LLMClient
+from plyllm.client import LLMClient, ToolChoice
 from plyllm.errors import FailureKind, LLMCallError, retryable_status, status_kind
 from plyllm.llm_config import DEFAULT_PROMPT_CACHE_KEY, LLMConfig
-from plyllm.message import LLMMessage
+from plyllm.message import LLMMessage, LLMToolCall, LLMToolSpec
 from plyllm.options import LLMCallOptions
 from plyllm.providers.mistral.models import MistralLLMModel, mistral_models
 from plyllm.providers.providers import Provider
 from plyllm.response import LLMResponse
 from plyllm.tokens import LLMTokens
+from plyllm.utils import call_id_of, parse_tool_arguments
 
 # MistralError covers every HTTP failure, so the status predicate below decides what is worth
 # retrying; NoResponseError and httpx2 failures (the SDK's transport since mistralai 3) are transport-level and always are
@@ -99,6 +102,35 @@ def _unrun(remote: BatchJob, job: StoredBatchJob) -> dict[str, LLMCallError]:
     }
 
 
+_TOOL_CHOICES = {"auto": "auto", "required": "any", "none": "none"}
+
+
+def _chat_message(message: LLMMessage) -> dict[str, Any]:
+    # a tool result names the tool and the call it answers; an answer that came from the API is sent back whole (a reasoning model's thinking chunks included,
+    # which the docs say not to strip); a written assistant message has its text and its calls
+    if message.role == "tool":
+        if message.tool_call_id is None:
+            raise ValueError("a tool message names the call it answers (LLMMessage.tool with a call id)")
+        return {"role": "tool", "name": message.tool_name, "content": message.content, "tool_call_id": message.tool_call_id}
+    if message.raw is not None:
+        return dict(message.raw["message"])
+    if message.tool_calls:
+        calls = [{"id": call_id_of(call), "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}} for call in message.tool_calls]
+        return {"role": "assistant", "content": message.content, "tool_calls": calls}
+    return message.to_dict()
+
+
+def _tool_calls(message: AssistantMessage | None) -> tuple[LLMToolCall, ...]:
+    # the arguments come as a JSON string, or as an object the SDK already read
+    calls = (message.tool_calls or []) if message is not None else []
+    return tuple(
+        LLMToolCall(
+            call.function.name, call.function.arguments if isinstance(call.function.arguments, dict) else parse_tool_arguments(call.function.name, call.function.arguments), call.id
+        )
+        for call in calls
+    )
+
+
 def split_content(message: AssistantMessage | None) -> tuple[list[str], str]:
     # with reasoning active the content is a chunk list (thinking + text); otherwise a plain string
     if message is None or message.content is None:
@@ -118,6 +150,7 @@ def split_content(message: AssistantMessage | None) -> tuple[list[str], str]:
 
 class MistralLLMClient(LLMClient[MistralLLMModel, ChatCompletionResponse]):
     provider_key = Provider.MISTRAL
+    supports_tools = True
     _retry_errors = _RETRY_ERRORS
     supports_batch = True
     max_batch_requests = _MAX_BATCH_REQUESTS
@@ -161,7 +194,7 @@ class MistralLLMClient(LLMClient[MistralLLMModel, ChatCompletionResponse]):
         # the request body, apart from the call, so a batch line carries exactly what generate() sends
         params = model.extract_params(options)
         # Mistral has no separate system field; the instructions lead the message list
-        contents = [system.to_dict(), *(message.to_dict() for message in messages)]
+        contents = [system.to_dict(), *(_chat_message(message) for message in messages)]
 
         kwargs: dict[str, Any] = dict(model=model.model_string, messages=contents, prompt_cache_key=self._prompt_cache_key, **params)
         if output_schema is not None:
@@ -169,6 +202,10 @@ class MistralLLMClient(LLMClient[MistralLLMModel, ChatCompletionResponse]):
             # strict schema it would have built; LLMClient._answer checks the answer
             kwargs["response_format"] = response_format_from_pydantic_model(output_schema)
         return kwargs
+
+    def _apply_tools(self, kwargs: dict[str, Any], tools: Sequence[LLMToolSpec], tool_choice: ToolChoice) -> None:
+        kwargs["tools"] = [{"type": "function", "function": {"name": tool.name, "description": tool.description, "parameters": tool.parameters}} for tool in tools]
+        kwargs["tool_choice"] = _TOOL_CHOICES[tool_choice]
 
     def _apply_seed(self, kwargs: dict[str, Any], seed: int) -> bool:
         kwargs["random_seed"] = seed
@@ -187,7 +224,15 @@ class MistralLLMClient(LLMClient[MistralLLMModel, ChatCompletionResponse]):
         choice = response.choices[0] if response.choices else None
         reasoning, output_text = split_content(choice.message if choice is not None else None)
 
-        return self._answer(model, output_text, reasoning, completion_tokens(response.usage), output_schema)
+        answer = self._answer(model, output_text, reasoning, completion_tokens(response.usage), output_schema)
+        message = choice.message if choice is not None else None
+        try:
+            calls = _tool_calls(message)
+        except ValueError as error:
+            raise LLMCallError(FailureKind.UNPARSEABLE, str(error), answer) from error
+        if not calls or message is None:
+            return answer
+        return replace(answer, tool_calls=calls, raw={"message": message.model_dump(mode="json", exclude_none=True)})
 
     def _batch_size(self, request_id: str, body: dict[str, Any]) -> int:
         return len(json.dumps({"custom_id": request_id, "body": _batch_body(body)}, ensure_ascii=False).encode())

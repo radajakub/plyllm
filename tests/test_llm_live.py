@@ -13,9 +13,10 @@ fails the paid calls with a `rate_limit` or `provider_error`.
 from __future__ import annotations
 
 import asyncio
+import json
 import warnings
 from collections.abc import Coroutine
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import pytest
 from pydantic import BaseModel
@@ -33,6 +34,7 @@ from plyllm import (
     LLMMessage,
     LLMResponse,
     LLMTokens,
+    LLMToolSpec,
     MetacentrumProviderConfig,
     MistralProviderConfig,
     ModelConfig,
@@ -40,6 +42,8 @@ from plyllm import (
     Predicate,
     PredicateAnswer,
     Provider,
+    ToolChoice,
+    VllmProviderConfig,
 )
 
 # an account without credit answers 429 (insufficient_quota), which the normal budget would retry for minutes
@@ -70,6 +74,14 @@ _CASES = [
     "metacentrum:gpt-oss-120b",  # schema enforced by the endpoint
     "metacentrum:gemma-4",  # schema asked for in the prompt
 ]
+# the models for the tool test, one per provider that takes tools (supports_tools); a provider is added here when its client gets tools
+_TOOL_CASES = [
+    (case, "required")
+    for case in ["gemini:gemini-3.5-flash-lite", "openai:gpt-6-luna", "claude:claude-haiku-5.5", "grok:grok-4.3", "mistral:mistral-small-4", "metacentrum:gpt-oss-120b"]
+] + [("vllm:qwen-3.8-27b-fp8-tools", "auto"), ("vllm:qwen-3.8-27b-fp8-tools", "required")]  # a vLLM server needs the tool-call parser, and only serves its own model
+_MOVE = LLMToolSpec("move", "Play your move in the game.", {"type": "object", "properties": {"action": {"type": "string"}}, "required": ["action"]})
+_GAME_SYSTEM = LLMMessage.system("You play tic-tac-toe as X, cells 1-9 row by row. To play, call the `move` tool with the cell number. Do not write the move in text.")
+_BOARD = "Board:\n X | . | .\n . | O | .\n . | . | .\nLegal moves: 2 3 4 6 7 8 9. Your move."
 # the most one paid call may cost with its output capped at _MAX_TOKENS; keeps expensive models out of _CASES
 _MAX_CALL_COST = 0.03
 _PROMPT_ALLOWANCE = 1_000  # generous for a one-line question
@@ -125,6 +137,24 @@ def test_no_paid_case_can_cost_more_than_a_few_cents(case: str):
     worst = offline.calculate_cost(config, LLMTokens(input_tokens=_PROMPT_ALLOWANCE, output_tokens=_MAX_TOKENS))
 
     assert worst <= _MAX_CALL_COST, f"{case} can cost ${worst:.3f} per call; pick a cheaper model on the same code path"
+
+
+@pytest.mark.parametrize(("case", "choice"), _TOOL_CASES)
+def test_the_tool_cases_are_providers_that_take_tools_and_cost_a_few_cents(case: str, choice: str):
+    offline = LLM(
+        LLMConfig(
+            gemini=GeminiProviderConfig(api_key="offline"),
+            openai=OpenAIProviderConfig(api_key="offline"),
+            claude=ClaudeProviderConfig(api_key="offline"),
+            grok=GrokProviderConfig(api_key="offline"),
+            mistral=MistralProviderConfig(api_key="offline"),
+            metacentrum=MetacentrumProviderConfig(api_key="offline", base_url="https://offline.invalid/v1"),
+            vllm=VllmProviderConfig(api_key="offline", base_url="https://offline.invalid/v1"),
+        )
+    )
+    config = ModelConfig.from_string(case)
+    assert offline._provider_map[config.provider].supports_tools
+    assert offline.calculate_cost(config, LLMTokens(input_tokens=_PROMPT_ALLOWANCE, output_tokens=_MAX_TOKENS)) <= _MAX_CALL_COST
 
 
 # --- online, free --------------------------------------------------------------------------------------
@@ -186,6 +216,32 @@ def test_a_structured_answer(llm: LLM, live_costs: list[float], case: str):
 
     assert response.resolve_structured_output(_Answer).answer == 4, response.output_text
     _check(llm, config, response, live_costs)
+
+
+@pytest.mark.live
+@pytest.mark.parametrize(("case", "choice"), _TOOL_CASES)
+def test_a_tool_call_and_the_replay_of_its_answer_with_a_result(llm: LLM, live_costs: list[float], case: str, choice: str):
+    # the second request carries the first answer as the provider gave it (through JSON, as a stored transcript would), which some providers check
+    config = _config(case)
+    _require(llm, config.provider)
+
+    async def two_steps() -> tuple[LLMResponse, LLMResponse]:
+        first = await llm.generate(config, _GAME_SYSTEM, [LLMMessage.user(_BOARD)], tools=[_MOVE], tool_choice=cast(ToolChoice, choice))
+        assert first.tool_calls, f"no tool call: {first.output_text!r}"
+        call = first.tool_calls[0]
+        history = [
+            LLMMessage.user(_BOARD),
+            LLMMessage.assistant(first.output_text, first.tool_calls, json.loads(json.dumps(first.raw)) if first.raw is not None else None),
+            LLMMessage.tool(call.name, "The opponent played 9. Legal moves: 2 3 4 6 7 8. Your move.", call.id),
+        ]
+        return first, await llm.generate(config, _GAME_SYSTEM, history, tools=[_MOVE], tool_choice=cast(ToolChoice, choice))
+
+    first, second = _run(llm, two_steps())
+
+    for response in (first, second):
+        assert [call.name for call in response.tool_calls] == ["move"]
+        assert isinstance(response.tool_calls[0].arguments.get("action"), str)
+        _check(llm, config, response, live_costs)
 
 
 @pytest.mark.live
