@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-09
+
 ### Changed
 
 - Tools on the Chat Completions clients (`vllm`, `ollama`): the reasoning of a call that called tools now comes back in `LLMResponse.raw`
