@@ -95,6 +95,17 @@ def test_the_reasoning_of_an_earlier_call_is_sent_back_as_the_reasoning_field_un
     assert "reasoning" not in completions.kwargs["messages"][2]
 
 
+def test_the_reasoning_of_an_earlier_answer_without_a_call_is_sent_back_too():
+    # a conversation without tools: each answer keeps its reasoning in raw (the caller takes it from the response), and it goes back as the reasoning field
+    client, completions = _client(_completion("ok"))
+    kept = [LLMMessage.user("go"), LLMMessage.assistant("Action: 1", (), {"reasoning": "the centre"}), LLMMessage.user("again")]
+    _generate(client, kept)
+    assert completions.kwargs["messages"][2] == {"role": "assistant", "content": "Action: 1", "reasoning": "the centre"}
+    for plain in (LLMMessage.assistant("Action: 1"), LLMMessage.assistant("Action: 1", (), {})):
+        _generate(client, [LLMMessage.user("go"), plain, LLMMessage.user("again")])
+        assert completions.kwargs["messages"][2] == {"role": "assistant", "content": "Action: 1"}
+
+
 def test_parallel_calls_come_back_in_order():
     client, _ = _client(_completion("both", [("a", "move", '{"action": "1"}'), ("b", "move", '{"action": "2"}')]))
     assert [call.id for call in _generate(client, [LLMMessage.user("go")], tools=[_MOVE]).tool_calls] == ["a", "b"]

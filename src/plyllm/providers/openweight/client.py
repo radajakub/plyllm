@@ -54,6 +54,13 @@ def _chat_message(message: LLMMessage) -> dict[str, Any]:
         if message.raw is not None and message.raw.get("reasoning"):
             sent["reasoning"] = message.raw["reasoning"]
         return sent
+    if message.role == "assistant" and message.raw is not None:
+        # an answer without a call whose reasoning is sent back too, in the same field as above: the reasoning of an earlier turn of a conversation. Raw without reasoning is
+        # sent as the plain answer
+        sent = {"role": "assistant", "content": message.content}
+        if message.raw.get("reasoning"):
+            sent["reasoning"] = message.raw["reasoning"]
+        return sent
     # a text-only message keeps its plain string content, so requests without images are unchanged. Images go as data URLs before the text, the order
     # of the Qwen3-VL and PaddleOCR-VL examples; a URL rather than a file path, since the server does not share the client's filesystem
     if not message.images:
