@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- `vllm` and `ollama`: an assistant message that called no tool and is sent with its `raw` now sends the reasoning too (the `reasoning` field), as a message with tool calls already did,
+  so a conversation of plain answers can keep the model's earlier thoughts. A message with `raw=None`, or with no reasoning in `raw`, is sent as before.
+
 ## [1.9.0] - 2026-12-09
 
 ### Changed
