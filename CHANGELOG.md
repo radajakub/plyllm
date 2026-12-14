@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-14
+
 ### Changed
 
 - `vllm` and `ollama`: an assistant message that called no tool and is sent with its `raw` now sends the reasoning too (the `reasoning` field), as a message with tool calls already did,
