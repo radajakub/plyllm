@@ -125,7 +125,7 @@ def openai_models() -> list[OpenAILLMModel]:
             supported_reasoning=_GPT5_REASONING,
         ),
         OpenAILLMModel("gpt-5.4-pro", "gpt-5.4-pro-2026-03-05", input_cost=30.0, output_cost=180.0, thinking=True, thinking_only=True, supported_reasoning=_GPT5_PRO_REASONING),
-        # GPT-5 (legacy, kept for backward compatibility; OpenAI shuts both down on 2026-12-11). Their pages no
+        # GPT-5 (legacy, retired: OpenAI shut both down on 2026-12-11; kept so recorded results still load and cost). Their pages no
         # longer list efforts; they reason at their default (medium) when no effort is sent, so thinking_only
         OpenAILLMModel(
             "gpt-5-mini",
@@ -136,6 +136,7 @@ def openai_models() -> list[OpenAILLMModel]:
             thinking=True,
             thinking_only=True,
             supported_reasoning=_GPT5_LEGACY_REASONING,
+            retired=True,
         ),
         OpenAILLMModel(
             "gpt-5-nano",
@@ -146,6 +147,7 @@ def openai_models() -> list[OpenAILLMModel]:
             thinking=True,
             thinking_only=True,
             supported_reasoning=_GPT5_LEGACY_REASONING,
+            retired=True,
         ),
     ]
 

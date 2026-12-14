@@ -33,7 +33,7 @@ def test_openai_thinking_on_always_asks_for_the_summary():
     assert _model("gpt-6-sol").extract_params(LLMCallOptions(thinking_enabled=True, reasoning_effort="high")) == {"reasoning": {"summary": "detailed", "effort": "high"}}
 
 
-@pytest.mark.parametrize("name", ["gpt-6-astra", "gpt-6.1-sol", "gpt-5.5-pro", "gpt-5.4-pro", "gpt-5-mini", "gpt-5-nano"])
+@pytest.mark.parametrize("name", ["gpt-6-astra", "gpt-6.1-sol", "gpt-5.5-pro", "gpt-5.4-pro"])
 def test_openai_models_without_effort_none_cannot_turn_thinking_off(name: str):
     with pytest.raises(ValueError, match="requires thinking"):
         _model(name).extract_params(LLMCallOptions(thinking_enabled=False))

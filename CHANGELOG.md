@@ -10,6 +10,7 @@ All notable changes to this project are documented in this file. The format is b
 
 - `vllm` and `ollama`: an assistant message that called no tool and is sent with its `raw` now sends the reasoning too (the `reasoning` field), as a message with tool calls already did,
   so a conversation of plain answers can keep the model's earlier thoughts. A message with `raw=None`, or with no reasoning in `raw`, is sent as before.
+- OpenAI `gpt-5-mini` and `gpt-5-nano` are marked `retired=True`: OpenAI shut them down on 2026-12-11. Recorded results still load and cost.
 
 ## [1.9.0] - 2026-12-09
 
